@@ -13,10 +13,21 @@ class VectorUtils {
     return Float64List.fromList(vector).buffer.asUint8List();
   }
 
-  /// 从 BLOB 字节数组解码回浮点向量。
-  static List<double> decode(Uint8List bytes) {
-    return bytes.buffer.asFloat64List().toList();
+  /// 零装箱解码为 [Float64List]（安全处理子视图偏移与 8 字节内存对齐）。
+  static Float64List decodeFloat64(Uint8List bytes) {
+    if (bytes.lengthInBytes % Float64List.bytesPerElement != 0) {
+      throw FormatException('非法向量字节长度: ${bytes.lengthInBytes}');
+    }
+    final count = bytes.lengthInBytes ~/ Float64List.bytesPerElement;
+    if (bytes.offsetInBytes % Float64List.bytesPerElement == 0) {
+      return bytes.buffer.asFloat64List(bytes.offsetInBytes, count);
+    }
+    final aligned = Uint8List.fromList(bytes);
+    return aligned.buffer.asFloat64List(0, count);
   }
+
+  /// 从 BLOB 字节数组解码回浮点向量（直接返回实现了 [List<double>] 的 [Float64List]，避免装箱拷贝）。
+  static List<double> decode(Uint8List bytes) => decodeFloat64(bytes);
 
   /// 计算两个等长向量的余弦相似度。
   ///

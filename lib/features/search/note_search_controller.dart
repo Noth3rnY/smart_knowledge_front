@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:get/get.dart';
@@ -83,7 +85,14 @@ class NoteSearchController extends GetxController {
   final _allTags = <String>[].obs;
   List<String> get allTags => _allTags;
 
+  final _searchHistories = <SearchHistory>[].obs;
+  List<SearchHistory> get searchHistories => _searchHistories;
+
+  final _keywordNoticeText = '关键词搜索模式（语义模型未加载）'.obs;
+  String get keywordNoticeText => _keywordNoticeText.value;
+
   Timer? _debounce;
+  int _searchSeq = 0;
 
   AppDatabase get _db => Get.find<AppDatabase>();
 
@@ -91,6 +100,7 @@ class NoteSearchController extends GetxController {
   void onInit() {
     super.onInit();
     _loadAllTags();
+    _loadSearchHistories();
   }
 
   @override
@@ -103,9 +113,51 @@ class NoteSearchController extends GetxController {
   /// 加载所有已有标签供筛选栏使用。
   Future<void> _loadAllTags() async {
     try {
-      _allTags.value = await _db.getAllDistinctTags();
+      final tags = await _db.getAllDistinctTags();
+      if (!isClosed) {
+        _allTags.value = tags;
+      }
     } catch (_) {
-      _allTags.value = [];
+      if (!isClosed) {
+        _allTags.value = [];
+      }
+    }
+  }
+
+  /// 加载最近搜索历史（`search_histories` 表）。
+  Future<void> _loadSearchHistories() async {
+    try {
+      final list = await _db.getRecentSearchHistories();
+      if (!isClosed) {
+        _searchHistories.value = list;
+      }
+    } catch (_) {
+      if (!isClosed) {
+        _searchHistories.clear();
+      }
+    }
+  }
+
+  /// 点击历史词胶囊立即填充并执行搜索。
+  Future<void> applyHistoryQuery(String query) async {
+    _debounce?.cancel();
+    queryController.text = query;
+    queryController.selection = TextSelection.collapsed(offset: query.length);
+    _queryText.value = query;
+    await search(query);
+  }
+
+  /// 删除单条搜索历史。
+  Future<void> deleteHistory(int id) async {
+    await _db.deleteSearchHistory(id);
+    await _loadSearchHistories();
+  }
+
+  /// 清空全部搜索历史。
+  Future<void> clearHistories() async {
+    await _db.clearSearchHistories();
+    if (!isClosed) {
+      _searchHistories.clear();
     }
   }
 
@@ -141,7 +193,7 @@ class NoteSearchController extends GetxController {
         TimeFilter.week =>
           todayStart.subtract(const Duration(days: 7)),
         TimeFilter.month =>
-          DateTime(now.year, now.month - 1, now.day),
+          todayStart.subtract(const Duration(days: 30)),
         _ => todayStart,
       };
       filtered = filtered.where((r) {
@@ -164,27 +216,30 @@ class NoteSearchController extends GetxController {
     _filteredResults.value = filtered;
   }
 
-  /// 在搜索框文本变化时调用，300ms 防抖。
+  /// 在搜索框文本变化时调用，450ms 防抖避免端侧模型高频重复推理。
   void onQueryChanged(String query) {
     _queryText.value = query;
     _debounce?.cancel();
     if (query.trim().isEmpty) {
+      _searchSeq++;
       _allResults.clear();
       _filteredResults.clear();
       _searchMode.value = SearchMode.idle;
       _hasSearched.value = false;
+      _isSearching.value = false;
       return;
     }
     _debounce = Timer(
-      Duration(milliseconds: AppTheme.constants.debounceMs),
+      const Duration(milliseconds: 450),
       () => search(query.trim()),
     );
   }
 
-  /// 执行搜索。
+  /// 执行搜索（语义检索优先，未建索引或无语义命中时自动降级/补全关键词搜索）。
   Future<void> search(String query) async {
     if (query.isEmpty) return;
 
+    final seq = ++_searchSeq;
     _isSearching.value = true;
     _hasSearched.value = true;
 
@@ -195,80 +250,153 @@ class NoteSearchController extends GetxController {
       }
 
       if (embeddingService != null && embeddingService.isAvailable) {
-        await _semanticSearch(query, embeddingService);
+        final indexEntries = await _db.getNoteEmbeddingIndex();
+        if (seq != _searchSeq || isClosed) return;
+
+        if (indexEntries.isEmpty) {
+          _keywordNoticeText.value = '关键词搜索模式（笔记尚未建立语义索引，可到设置页一键重建）';
+          await _keywordSearch(query, seq);
+        } else {
+          await _semanticSearch(query, embeddingService, indexEntries, seq);
+        }
       } else {
-        await _keywordSearch(query);
+        _keywordNoticeText.value = '关键词搜索模式（语义模型未加载）';
+        await _keywordSearch(query, seq);
+      }
+
+      if (seq == _searchSeq &&
+          !isClosed &&
+          _searchMode.value != SearchMode.idle) {
+        final modeStr = _searchMode.value == SearchMode.semantic
+            ? 'semantic'
+            : 'keyword';
+        await _db.recordSearchHistory(
+          queryText: query,
+          searchMode: modeStr,
+          resultCount: _allResults.length,
+        );
+        await _loadSearchHistories();
       }
     } catch (_) {
+      if (seq != _searchSeq || isClosed) return;
       try {
-        await _keywordSearch(query);
+        _keywordNoticeText.value = '关键词搜索模式（语义检索异常，已自动降级）';
+        await _keywordSearch(query, seq);
       } catch (_) {
+        if (seq != _searchSeq || isClosed) return;
         _allResults.clear();
         _filteredResults.clear();
         _searchMode.value = SearchMode.idle;
       }
     } finally {
-      _isSearching.value = false;
+      if (seq == _searchSeq && !isClosed) {
+        _isSearching.value = false;
+      }
     }
   }
 
   Future<void> _semanticSearch(
     String query,
     EmbeddingService embeddingService,
+    List<({int id, Uint8List embedding})> indexEntries,
+    int seq,
   ) async {
-    _searchMode.value = SearchMode.semantic;
-
     final queryVector = await embeddingService.embed(query);
+    if (seq != _searchSeq || isClosed) return;
 
-    final notes = await _db.getNotesWithEmbedding();
-    if (notes.isEmpty) {
+    final threshold = AppTheme.constants.similarityThreshold;
+    final topK = AppTheme.constants.topK;
+
+    final rankedHits = await Isolate.run(() {
+      final scored = <({int id, double similarity})>[];
+      for (final item in indexEntries) {
+        try {
+          final noteVector = VectorUtils.decodeFloat64(item.embedding);
+          if (noteVector.length != queryVector.length) continue;
+          final similarity =
+              VectorUtils.cosineSimilarity(queryVector, noteVector);
+          if (similarity > threshold) {
+            scored.add((id: item.id, similarity: similarity));
+          }
+        } catch (_) {}
+      }
+      scored.sort((a, b) => b.similarity.compareTo(a.similarity));
+      return scored.length > topK ? scored.sublist(0, topK) : scored;
+    });
+    if (seq != _searchSeq || isClosed) return;
+
+    final fetchedSemantic =
+        await _db.getNotesByIds(rankedHits.map((e) => e.id));
+    final keywordHits = await _db.searchByKeyword(query);
+    final allTags = await _db.getAllTags();
+    if (seq != _searchSeq || isClosed) return;
+
+    final noteMap = {for (final n in fetchedSemantic) n.id: n};
+    final tagMap = <int, List<String>>{};
+    for (final t in allTags) {
+      tagMap.putIfAbsent(t.noteId, () => []).add(t.name);
+    }
+
+    final scored = <SearchResult>[];
+    final matchedIds = <int>{};
+    for (final hit in rankedHits) {
+      final note = noteMap[hit.id];
+      if (note != null) {
+        matchedIds.add(note.id);
+        scored.add(SearchResult(
+          note: note,
+          similarity: hit.similarity,
+          tags: tagMap[note.id] ?? const [],
+        ));
+      }
+    }
+
+    // 同步补充未建索引笔记的关键词命中，避免新笔记/旧笔记搜不到
+    for (final n in keywordHits) {
+      if (!matchedIds.contains(n.id)) {
+        matchedIds.add(n.id);
+        scored.add(SearchResult(
+          note: n,
+          similarity: 0,
+          tags: tagMap[n.id] ?? const [],
+        ));
+      }
+    }
+
+    if (scored.isEmpty) {
+      _searchMode.value = SearchMode.semantic;
       _allResults.clear();
       _filteredResults.clear();
       return;
     }
 
-    final scored = <SearchResult>[];
-    for (final note in notes) {
-      if (note.embedding == null) continue;
-      try {
-        final noteVector = VectorUtils.decode(note.embedding!);
-        final similarity =
-            VectorUtils.cosineSimilarity(queryVector, noteVector);
-        if (similarity > AppTheme.constants.similarityThreshold) {
-          final noteTags = await _db.getTagsByNoteId(note.id);
-          scored.add(SearchResult(
-            note: note,
-            similarity: similarity,
-            tags: noteTags.map((t) => t.name).toList(),
-          ));
-        }
-      } catch (_) {}
-    }
-
-    scored.sort((a, b) => b.similarity.compareTo(a.similarity));
-    final topK = AppTheme.constants.topK;
+    _searchMode.value = SearchMode.semantic;
     _allResults.value =
         scored.length > topK ? scored.sublist(0, topK) : scored;
     _applyFilters();
   }
 
-  Future<void> _keywordSearch(String query) async {
+  Future<void> _keywordSearch(String query, int seq) async {
     _searchMode.value = SearchMode.keyword;
     final notes = await _db.searchByKeyword(query);
-    final results = <SearchResult>[];
-    for (final n in notes) {
-      final noteTags = await _db.getTagsByNoteId(n.id);
-      results.add(SearchResult(
-        note: n,
-        tags: noteTags.map((t) => t.name).toList(),
-      ));
+    if (seq != _searchSeq || isClosed) return;
+    final allTags = await _db.getAllTags();
+    if (seq != _searchSeq || isClosed) return;
+    final tagMap = <int, List<String>>{};
+    for (final t in allTags) {
+      tagMap.putIfAbsent(t.noteId, () => []).add(t.name);
     }
-    _allResults.value = results;
+    _allResults.value = notes
+        .map((n) => SearchResult(note: n, tags: tagMap[n.id] ?? const []))
+        .toList();
     _applyFilters();
   }
 
-  /// 清空搜索结果和输入框。
+  /// 清空搜索结果和输入框（同时取消防抖与在途过期检索）。
   void clear() {
+    _debounce?.cancel();
+    _searchSeq++;
+    _isSearching.value = false;
     queryController.clear();
     _queryText.value = '';
     _allResults.clear();

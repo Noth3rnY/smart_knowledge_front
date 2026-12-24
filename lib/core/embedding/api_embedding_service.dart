@@ -1,5 +1,6 @@
 import 'package:dio/dio.dart';
 
+import '../../shared/utils/text_utils.dart';
 import 'embedding_service.dart';
 import 'embedding_constants.dart';
 
@@ -70,10 +71,9 @@ class ApiEmbeddingService implements EmbeddingService {
       );
     }
 
-    // 截断过长的文本
-    final truncated = text.length > EmbeddingConstants.maxEmbeddingChars
-        ? text.substring(0, EmbeddingConstants.maxEmbeddingChars)
-        : text;
+    // 安全截断过长文本（保护 UTF-16 代理对）
+    final truncated =
+        TextUtils.safeTruncateUtf16(text, EmbeddingConstants.maxEmbeddingChars);
 
     if (truncated.trim().isEmpty) {
       throw ArgumentError('Cannot embed empty text.');

@@ -118,6 +118,8 @@ class TagGenerationService extends GetxController {
         _ => '网络错误：${e.message}',
       };
       throw Exception(message);
+    } finally {
+      dio.close();
     }
   }
 }
