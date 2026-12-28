@@ -11,25 +11,46 @@ import 'model_download_controller.dart';
 /// 用户需要提供模型文件 (.tflite) 和分词器 (.model) 的下载 URL。
 /// 可从 HuggingFace、Google Edge AI 等模型托管平台获取。
 /// 顶部使用毛玻璃浮动胶囊导航栏。
-class ModelDownloadPage extends StatelessWidget {
+class ModelDownloadPage extends StatefulWidget {
   const ModelDownloadPage({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final controller = Get.put(ModelDownloadController());
+  State<ModelDownloadPage> createState() => _ModelDownloadPageState();
+}
 
-    return PopScope(
-      canPop: !controller.isDownloading,
-      child: FScaffold(
-        child: SafeArea(
-          child: Stack(
-            children: [
-              SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(24, 68, 24, 24),
-                child: Obx(() => _buildBody(context, controller)),
-              ),
-              _buildFloatingTopBar(context, controller),
-            ],
+class _ModelDownloadPageState extends State<ModelDownloadPage> {
+  late final String _controllerTag;
+  late final ModelDownloadController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllerTag = UniqueKey().toString();
+    _controller = Get.put(ModelDownloadController(), tag: _controllerTag);
+  }
+
+  @override
+  void dispose() {
+    Get.delete<ModelDownloadController>(tag: _controllerTag, force: true);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Obx(
+      () => PopScope(
+        canPop: !_controller.isDownloading,
+        child: FScaffold(
+          child: SafeArea(
+            child: Stack(
+              children: [
+                SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 68, 24, 24),
+                  child: _buildBody(context, _controller),
+                ),
+                _buildFloatingTopBar(context, _controller),
+              ],
+            ),
           ),
         ),
       ),
@@ -214,7 +235,7 @@ class ModelDownloadPage extends StatelessWidget {
           variant: .ghost,
           size: .lg,
           child: const Text('跳过'),
-          onPress: () => _handleSkip(controller),
+          onPress: () => _handleSkip(context, controller),
         ),
       ],
     );
@@ -363,16 +384,19 @@ class ModelDownloadPage extends StatelessWidget {
           variant: .ghost,
           size: .lg,
           child: const Text('跳过'),
-          onPress: () => _handleSkip(controller),
+          onPress: () => _handleSkip(context, controller),
         ),
       ],
     );
   }
 
-  Future<void> _handleSkip(ModelDownloadController controller) async {
+  Future<void> _handleSkip(
+    BuildContext context,
+    ModelDownloadController controller,
+  ) async {
     await controller.skip();
-    if (Get.context != null) {
-      Navigator.of(Get.context!).pop();
+    if (context.mounted) {
+      Navigator.of(context).pop();
     }
   }
 }

@@ -21,20 +21,23 @@ class NoteEditorPage extends StatefulWidget {
 }
 
 class _NoteEditorPageState extends State<NoteEditorPage> {
+  late final String _controllerTag;
   late final NoteEditorController _controller;
   late final TextEditingController _titleTec;
   late final TextEditingController _contentTec;
+  final FocusNode _contentFocusNode = FocusNode();
 
   @override
   void initState() {
     super.initState();
-    _controller = Get.put(NoteEditorController());
+    _controllerTag = UniqueKey().toString();
+    _controller = Get.put(NoteEditorController(), tag: _controllerTag);
     _titleTec = TextEditingController(text: _controller.titleController.value);
     _contentTec = TextEditingController(text: _controller.contentController.value);
 
-    final id = Get.parameters['id'];
-    if (id != null && _controller.noteId == null) {
-      _controller.loadNote(int.parse(id)).then((_) {
+    final parsedId = int.tryParse(Get.parameters['id'] ?? '');
+    if (parsedId != null && _controller.noteId == null) {
+      _controller.loadNote(parsedId).then((_) {
         if (!mounted) return;
         _titleTec.text = _controller.titleController.value;
         _contentTec.text = _controller.contentController.value;
@@ -46,6 +49,8 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
   void dispose() {
     _titleTec.dispose();
     _contentTec.dispose();
+    _contentFocusNode.dispose();
+    Get.delete<NoteEditorController>(tag: _controllerTag, force: true);
     super.dispose();
   }
 
@@ -55,14 +60,22 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
     return FScaffold(
       child: SafeArea(
-        child: Stack(
-          children: [
-            Obx(
-              () =>
-                  _controller.isPreview ? _buildPreview(context, theme) : _buildEditContent(context, theme),
-            ),
-            _buildTopBar(theme),
-          ],
+        child: Obx(
+          () => Column(
+            children: [
+              Expanded(
+                child: Stack(
+                  children: [
+                    _controller.isPreview
+                        ? _buildPreview(context, theme)
+                        : _buildEditContent(context, theme),
+                    _buildTopBar(theme),
+                  ],
+                ),
+              ),
+              if (!_controller.isPreview) _buildMarkdownToolbar(theme),
+            ],
+          ),
         ),
       ),
     );
@@ -76,7 +89,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
         children: [
           _buildCircleBtn(
             theme: theme,
-            onTap: () => Get.back(),
+            onTap: () => Get.back(closeOverlays: true),
             child: Icon(FLucideIcons.chevronLeft, size: 18, color: theme.colors.foreground),
           ),
           _buildCapsuleGroup(theme),
@@ -219,6 +232,7 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
 
         // 正文输入——与预览 md 正文一致
         FTextField(
+          focusNode: _contentFocusNode,
           control: .managed(
             controller: _contentTec,
             onChange: (v) => _controller.contentController.value = v.text,
@@ -236,6 +250,200 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
     );
   }
 
+  /// 底部 Markdown 快捷格式工具栏（仅编辑模式显示）。
+  Widget _buildMarkdownToolbar(FThemeData theme) {
+    return Container(
+      width: double.infinity,
+      constraints: const BoxConstraints(minHeight: 46),
+      decoration: BoxDecoration(
+        color: theme.colors.secondary.withValues(alpha: 0.92),
+        border: Border(
+          top: BorderSide(
+            color: theme.colors.border.withValues(alpha: 0.4),
+            width: 0.5,
+          ),
+        ),
+      ),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        child: Row(
+          children: [
+            _buildToolbarChip(
+              theme,
+              label: 'H2',
+              onTap: () => _insertLinePrefix('## '),
+            ),
+            _buildToolbarChip(
+              theme,
+              label: 'B',
+              bold: true,
+              onTap: () => _wrapSelection('**', '**'),
+            ),
+            _buildToolbarChip(
+              theme,
+              label: 'I',
+              italic: true,
+              onTap: () => _wrapSelection('*', '*'),
+            ),
+            _buildToolbarChip(
+              theme,
+              label: '待办',
+              icon: FLucideIcons.listTodo,
+              onTap: () => _insertLinePrefix('- [ ] '),
+            ),
+            _buildToolbarChip(
+              theme,
+              label: '列表',
+              icon: FLucideIcons.list,
+              onTap: () => _insertLinePrefix('- '),
+            ),
+            _buildToolbarChip(
+              theme,
+              label: '引用',
+              icon: FLucideIcons.quote,
+              onTap: () => _insertLinePrefix('> '),
+            ),
+            _buildToolbarChip(
+              theme,
+              label: '代码',
+              icon: FLucideIcons.code,
+              onTap: _insertCodeBlock,
+            ),
+            _buildToolbarChip(
+              theme,
+              label: '时间',
+              icon: FLucideIcons.clock,
+              onTap: _insertTimestamp,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildToolbarChip(
+    FThemeData theme, {
+    required String label,
+    required VoidCallback onTap,
+    IconData? icon,
+    bool bold = false,
+    bool italic = false,
+  }) {
+    return GestureDetector(
+      onTap: onTap,
+      child: Container(
+        margin: const EdgeInsets.only(right: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 4),
+        decoration: BoxDecoration(
+          color: theme.colors.background.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(AppTheme.radius.md),
+          border: Border.all(
+            color: theme.colors.border.withValues(alpha: 0.4),
+            width: 0.6,
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[
+              Icon(icon, size: 13, color: theme.colors.foreground),
+              const SizedBox(width: 4),
+            ],
+            Text(
+              label,
+              style: theme.typography.xs.copyWith(
+                color: theme.colors.foreground,
+                fontWeight: bold ? FontWeight.w800 : FontWeight.w500,
+                fontStyle: italic ? FontStyle.italic : FontStyle.normal,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  ({int start, int end}) _normalizedSelection(String text) {
+    final sel = _contentTec.selection;
+    if (!sel.isValid) {
+      return (start: text.length, end: text.length);
+    }
+    final rawStart = sel.start.clamp(0, text.length);
+    final rawEnd = sel.end.clamp(0, text.length);
+    return rawStart <= rawEnd
+        ? (start: rawStart, end: rawEnd)
+        : (start: rawEnd, end: rawStart);
+  }
+
+  void _wrapSelection(String prefix, String suffix) {
+    final text = _contentTec.text;
+    final range = _normalizedSelection(text);
+    final selected = text.substring(range.start, range.end);
+    final updated =
+        '${text.substring(0, range.start)}$prefix$selected$suffix${text.substring(range.end)}';
+    final cursorOffset = selected.isEmpty
+        ? range.start + prefix.length
+        : range.start + prefix.length + selected.length + suffix.length;
+    _applyContentEdit(updated, cursorOffset);
+  }
+
+  /// 插入符合 CommonMark 规范的围栏代码块（前后自动补齐换行）。
+  void _insertCodeBlock() {
+    final text = _contentTec.text;
+    final range = _normalizedSelection(text);
+    final selected = text.substring(range.start, range.end);
+    final leading =
+        range.start > 0 && text[range.start - 1] != '\n' ? '\n' : '';
+    final trailing =
+        range.end < text.length && text[range.end] != '\n' ? '\n' : '';
+    final prefix = '$leading```\n';
+    final suffix = '\n```$trailing';
+    final updated =
+        '${text.substring(0, range.start)}$prefix$selected$suffix${text.substring(range.end)}';
+    final cursorOffset = selected.isEmpty
+        ? range.start + prefix.length
+        : range.start + prefix.length + selected.length + suffix.length;
+    _applyContentEdit(updated, cursorOffset);
+  }
+
+  /// 在当前行首插入块级前缀（避免在行中截断单词）。
+  void _insertLinePrefix(String prefix) {
+    final text = _contentTec.text;
+    final range = _normalizedSelection(text);
+    final lineStart =
+        range.start == 0 ? 0 : text.lastIndexOf('\n', range.start - 1) + 1;
+    final updated =
+        '${text.substring(0, lineStart)}$prefix${text.substring(lineStart)}';
+    _applyContentEdit(updated, range.end + prefix.length);
+  }
+
+  void _insertTimestamp() {
+    final now = DateTime.now();
+    final stamp =
+        '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')} '
+        '${now.hour.toString().padLeft(2, '0')}:${now.minute.toString().padLeft(2, '0')}';
+    final text = _contentTec.text;
+    final range = _normalizedSelection(text);
+    final updated =
+        '${text.substring(0, range.start)}$stamp${text.substring(range.end)}';
+    _applyContentEdit(updated, range.start + stamp.length);
+  }
+
+  void _applyContentEdit(String newText, int cursorOffset) {
+    _contentTec.value = TextEditingValue(
+      text: newText,
+      selection: TextSelection.collapsed(
+        offset: cursorOffset.clamp(0, newText.length),
+      ),
+    );
+    _controller.contentController.value = newText;
+    if (!_contentFocusNode.hasFocus) {
+      _contentFocusNode.requestFocus();
+    }
+  }
+
   Widget _buildTagsRow(BuildContext context, FThemeData theme) {
     return Obx(() {
       return Wrap(
@@ -250,7 +458,13 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Text(tag),
+                    Flexible(
+                      child: Text(
+                        tag,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
                     const SizedBox(width: 4),
                     Icon(FLucideIcons.x, size: 12, color: theme.colors.mutedForeground),
                   ],
@@ -304,7 +518,18 @@ class _NoteEditorPageState extends State<NoteEditorPage> {
             return Wrap(
               spacing: AppTheme.spacing.sm,
               runSpacing: AppTheme.spacing.xs,
-              children: tags.map((t) => FBadge(variant: .outline, child: Text(t))).toList(),
+              children: tags
+                  .map(
+                    (t) => FBadge(
+                      variant: .outline,
+                      child: Text(
+                        t,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                  .toList(),
             );
           }),
 

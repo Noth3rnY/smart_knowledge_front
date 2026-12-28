@@ -6,9 +6,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:get/get.dart';
 import 'package:get_storage/get_storage.dart';
 
-import '../../core/embedding/embedding_service.dart';
 import '../../core/embedding/embedding_constants.dart';
-import '../../core/embedding/litert_embedding_service.dart';
+import '../../main.dart' show reinitEmbeddingService;
 
 /// 模型下载页面状态枚举。
 enum DownloadStatus {
@@ -64,6 +63,7 @@ class ModelDownloadController extends GetxController {
 
   Future<void> _loadHfToken() async {
     final token = await _secureStorage.read(key: EmbeddingConstants.keyHfToken);
+    if (isClosed) return;
     if (token != null) {
       hfTokenController.text = token;
     }
@@ -71,6 +71,7 @@ class ModelDownloadController extends GetxController {
 
   @override
   void onClose() {
+    _cancelToken?.cancel('页面已关闭');
     modelUrlController.dispose();
     tokenizerUrlController.dispose();
     hfTokenController.dispose();
@@ -97,6 +98,7 @@ class ModelDownloadController extends GetxController {
 
     if (hfToken.isNotEmpty) {
       await _secureStorage.write(key: EmbeddingConstants.keyHfToken, value: hfToken);
+      if (isClosed) return;
     }
 
     _hasError.value = false;
@@ -114,13 +116,13 @@ class ModelDownloadController extends GetxController {
           .tokenizerFromNetwork(tokenizerUrl,
               token: hfToken.isNotEmpty ? hfToken : null)
           .withModelProgress((progress) {
-            if (progress >= 0 && progress <= 100) {
+            if (!isClosed && progress >= 0 && progress <= 100) {
               _modelProgress.value = progress;
               _statusMessage.value = '正在下载嵌入模型... $progress%';
             }
           })
           .withTokenizerProgress((progress) {
-            if (progress >= 0 && progress <= 100) {
+            if (!isClosed && progress >= 0 && progress <= 100) {
               _tokenizerProgress.value = progress;
               _statusMessage.value = '正在下载分词器... $progress%';
             }
@@ -128,10 +130,12 @@ class ModelDownloadController extends GetxController {
           .withCancelToken(_cancelToken!)
           .install();
 
+      if (isClosed) return;
       _status.value = DownloadStatus.completed;
       _statusMessage.value = '模型下载完成！点击"继续"启用设备端语义搜索。';
       _isDownloading.value = false;
     } catch (e) {
+      if (isClosed) return;
       if (e is DownloadCancelledException) {
         _status.value = DownloadStatus.idle;
         _statusMessage.value = '下载已取消。';
@@ -163,16 +167,11 @@ class ModelDownloadController extends GetxController {
     _statusMessage.value = '下载已取消。';
   }
 
-  /// 下载完成后，重新初始化设备端嵌入服务并返回。
+  /// 下载完成后，安全释放旧服务并重新初始化设备端嵌入服务。
   Future<void> continueWithModel() async {
     try {
-      final litertService = LiteRtEmbeddingService();
-      await litertService.reinitialize();
-
-      if (litertService.isAvailable) {
-        Get.replace<EmbeddingService>(litertService);
-        GetStorage().remove(EmbeddingConstants.keySkipDownload);
-      }
+      GetStorage().remove(EmbeddingConstants.keySkipDownload);
+      await reinitEmbeddingService();
     } catch (_) {}
   }
 

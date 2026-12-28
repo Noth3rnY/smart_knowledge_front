@@ -22,9 +22,9 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await GetStorage.init();
 
-  Get.put(AppDatabase());
+  Get.put(AppDatabase(), permanent: true);
 
-  Get.lazyPut(() => TagGenerationService());
+  Get.lazyPut(() => TagGenerationService(), fenix: true);
 
   await _initEmbeddingService();
 
@@ -59,11 +59,42 @@ Future<void> _insertWelcomeNotes() async {
   await box.write(EmbeddingConstants.keyWelcomeNotesInserted, true);
 }
 
-/// 公共函数——供设置页切换嵌入方案后重新初始化。
-Future<void> reinitEmbeddingService() async {
-  // 释放旧的嵌入服务
+Future<void>? _reinitInFlight;
+bool _reinitPendingRerun = false;
+
+/// 公共函数——供设置页切换嵌入方案后重新初始化（串行化 + 最新配置补偿排队）。
+Future<void> reinitEmbeddingService() {
+  if (_reinitInFlight != null) {
+    _reinitPendingRerun = true;
+    return _reinitInFlight!;
+  }
+
+  Future<void> runLoop() async {
+    do {
+      _reinitPendingRerun = false;
+      await _doReinitEmbeddingService();
+    } while (_reinitPendingRerun);
+  }
+
+  final task = runLoop();
+  _reinitInFlight = task;
+  return task.whenComplete(() {
+    if (identical(_reinitInFlight, task)) {
+      _reinitInFlight = null;
+    }
+  });
+}
+
+Future<void> _doReinitEmbeddingService() async {
+  EmbeddingService? old;
   if (Get.isRegistered<EmbeddingService>()) {
-    final old = Get.find<EmbeddingService>();
+    old = Get.find<EmbeddingService>();
+    await Get.delete<EmbeddingService>(force: true);
+  }
+  // 立即放入占位服务，消除 dispose 及网络探测期间的 DI 空窗期
+  Get.put<EmbeddingService>(UnavailableEmbeddingService(), permanent: true);
+
+  if (old != null) {
     try {
       await old.dispose();
     } catch (_) {
@@ -71,7 +102,7 @@ Future<void> reinitEmbeddingService() async {
     }
   }
 
-  // 重新决策
+  // 重新决策并替换占位服务
   await _initEmbeddingService();
 }
 
@@ -87,19 +118,19 @@ Future<void> _initEmbeddingService() async {
       box.read<String>(EmbeddingConstants.keyPreferredBackend) ??
           EmbeddingBackend.auto.value;
 
+  EmbeddingService resolved;
   final litertService = await _tryInitLiteRt(preferredBackend);
   if (litertService != null) {
-    Get.put<EmbeddingService>(litertService);
-    return;
+    resolved = litertService;
+  } else {
+    final apiService = await _tryInitApi(preferredBackend);
+    resolved = apiService ?? UnavailableEmbeddingService();
   }
 
-  final apiService = await _tryInitApi(preferredBackend);
-  if (apiService != null) {
-    Get.put<EmbeddingService>(apiService);
-    return;
+  if (Get.isRegistered<EmbeddingService>()) {
+    await Get.delete<EmbeddingService>(force: true);
   }
-
-  Get.put<EmbeddingService>(UnavailableEmbeddingService());
+  Get.put<EmbeddingService>(resolved, permanent: true);
 }
 
 /// 尝试初始化 LiteRT 嵌入服务。

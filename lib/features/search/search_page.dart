@@ -4,6 +4,7 @@ import 'package:forui/forui.dart';
 import 'package:get/get.dart' hide ContextExtensionss;
 
 import '../../routes/app_routes.dart';
+import '../../shared/utils/text_utils.dart';
 import '../../shared/widgets/frosted_container.dart';
 import '../../theme/app_theme.dart';
 import 'note_search_controller.dart';
@@ -12,21 +13,41 @@ import 'note_search_controller.dart';
 ///
 /// 底部毛玻璃浮动搜索栏，返回按钮左上角，
 /// 支持时间 + 标签筛选，结果卡片带 tag badge。
-class SearchPage extends StatelessWidget {
+class SearchPage extends StatefulWidget {
   const SearchPage({super.key});
 
   @override
+  State<SearchPage> createState() => _SearchPageState();
+}
+
+class _SearchPageState extends State<SearchPage> {
+  late final String _controllerTag;
+  late final NoteSearchController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controllerTag = UniqueKey().toString();
+    _controller = Get.put(NoteSearchController(), tag: _controllerTag);
+  }
+
+  @override
+  void dispose() {
+    Get.delete<NoteSearchController>(tag: _controllerTag, force: true);
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final controller = Get.put(NoteSearchController());
     final theme = context.theme;
 
     return FScaffold(
       child: SafeArea(
         child: Stack(
           children: [
-            Obx(() => _buildBody(context, controller)),
+            Obx(() => _buildBody(context, _controller)),
             _buildBackButton(theme),
-            _buildFloatingSearchBar(theme, controller),
+            _buildFloatingSearchBar(theme, _controller),
           ],
         ),
       ),
@@ -37,7 +58,7 @@ class SearchPage extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.only(top: 8, left: 12),
       child: GestureDetector(
-        onTap: () => Get.back(),
+        onTap: () => Get.back(closeOverlays: true),
         child: FrostedContainer(
           width: 40,
           height: 40,
@@ -123,15 +144,15 @@ class SearchPage extends StatelessWidget {
     return Column(
       children: [
         if (controller.searchMode == SearchMode.keyword)
-          _buildKeywordNotice(theme),
+          _buildKeywordNotice(theme, controller.keywordNoticeText),
 
         _buildFilterBar(theme, controller),
 
         if (!controller.hasSearched)
-        _buildIdleState(theme),
+          _buildIdleState(theme, controller),
 
         if (controller.hasSearched && controller.results.isEmpty)
-          _buildNoResults(theme),
+          Expanded(child: _buildNoResults(theme)),
 
         if (controller.hasSearched && controller.results.isNotEmpty)
         Expanded(
@@ -150,26 +171,119 @@ class SearchPage extends StatelessWidget {
     );
   }
 
-  Widget _buildIdleState(FThemeData theme) {
-    return Expanded(child: Center(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(
-            FLucideIcons.search,
-            size: 52,
-            color: theme.colors.mutedForeground,
+  Widget _buildIdleState(FThemeData theme, NoteSearchController controller) {
+    final histories = controller.searchHistories;
+    if (histories.isNotEmpty) {
+      return Expanded(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 84),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(
+                    FLucideIcons.history,
+                    size: 14,
+                    color: theme.colors.mutedForeground,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    '最近搜索',
+                    style: theme.typography.sm.copyWith(
+                      color: theme.colors.mutedForeground,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const Spacer(),
+                  GestureDetector(
+                    onTap: controller.clearHistories,
+                    child: Text(
+                      '清空',
+                      style: theme.typography.xs.copyWith(
+                        color: theme.colors.mutedForeground,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: histories.map((h) {
+                  return Container(
+                    padding: const EdgeInsets.only(
+                      left: 12,
+                      right: 8,
+                      top: 6,
+                      bottom: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: theme.colors.secondary,
+                      borderRadius: BorderRadius.circular(AppTheme.radius.full),
+                      border: Border.all(
+                        color: theme.colors.border.withValues(alpha: 0.35),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        GestureDetector(
+                          onTap: () => controller.applyHistoryQuery(h.queryText),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 200),
+                            child: Text(
+                              h.queryText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.typography.xs.copyWith(
+                                color: theme.colors.foreground,
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        GestureDetector(
+                          onTap: () => controller.deleteHistory(h.id),
+                          child: Icon(
+                            FLucideIcons.x,
+                            size: 12,
+                            color: theme.colors.mutedForeground,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
           ),
-          SizedBox(height: AppTheme.spacing.md),
-          Text(
-            '输入关键词进行搜索',
-            style: theme.typography.md.copyWith(
+        ),
+      );
+    }
+
+    return Expanded(
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              FLucideIcons.search,
+              size: 52,
               color: theme.colors.mutedForeground,
             ),
-          ),
-        ],
+            SizedBox(height: AppTheme.spacing.md),
+            Text(
+              '输入关键词或语义描述进行搜索',
+              style: theme.typography.md.copyWith(
+                color: theme.colors.mutedForeground,
+              ),
+            ),
+          ],
+        ),
       ),
-    ));
+    );
   }
 
   Widget _buildNoResults(FThemeData theme) {
@@ -196,7 +310,7 @@ class SearchPage extends StatelessWidget {
     );
   }
 
-  Widget _buildKeywordNotice(FThemeData theme) {
+  Widget _buildKeywordNotice(FThemeData theme, String noticeText) {
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
@@ -210,10 +324,12 @@ class SearchPage extends StatelessWidget {
             color: theme.colors.mutedForeground,
           ),
           SizedBox(width: AppTheme.spacing.sm),
-          Text(
-            '关键词搜索模式（语义模型未加载）',
-            style: theme.typography.xs.copyWith(
-              color: theme.colors.mutedForeground,
+          Expanded(
+            child: Text(
+              noticeText,
+              style: theme.typography.xs.copyWith(
+                color: theme.colors.mutedForeground,
+              ),
             ),
           ),
         ],
@@ -222,12 +338,16 @@ class SearchPage extends StatelessWidget {
   }
 
   Widget _buildFilterBar(FThemeData theme, NoteSearchController controller) {
+    final hasNoticeAbove = controller.searchMode == SearchMode.keyword;
     return Column(
       children: [
-        SizedBox(height: AppTheme.spacing.lg),
-
         Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16).copyWith(top: 40),
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: hasNoticeAbove ? 10 : 56,
+            bottom: 8,
+          ),
           child: GestureDetector(
             onTap: () => controller.toggleFilter(),
             behavior: HitTestBehavior.opaque,
@@ -255,77 +375,82 @@ class SearchPage extends StatelessWidget {
           ),
         ),
 
-
         Obx(() {
           if (!controller.filterExpanded) return const SizedBox.shrink();
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              SizedBox(height: AppTheme.spacing.md),
-
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(
-                  '时间',
-                  style: theme.typography.xs.copyWith(
-                    color: theme.colors.mutedForeground,
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 220),
+                child: SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(height: AppTheme.spacing.xs),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Text(
+                          '时间',
+                          style: theme.typography.xs.copyWith(
+                            color: theme.colors.mutedForeground,
+                          ),
+                        ),
+                      ),
+                      SizedBox(height: AppTheme.spacing.sm),
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16),
+                        child: Wrap(
+                          spacing: AppTheme.spacing.sm,
+                          runSpacing: AppTheme.spacing.sm,
+                          children: TimeFilter.values
+                              .where((f) => f != TimeFilter.none)
+                              .map((f) => _buildCapsuleOption(
+                                    theme: theme,
+                                    label: f.label,
+                                    selected: controller.timeFilter == f,
+                                    onTap: () => controller.setTimeFilter(f),
+                                  ))
+                              .toList(),
+                        ),
+                      ),
+                      if (controller.allTags.isNotEmpty) ...[
+                        SizedBox(height: AppTheme.spacing.md),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Text(
+                            '标签',
+                            style: theme.typography.xs.copyWith(
+                              color: theme.colors.mutedForeground,
+                            ),
+                          ),
+                        ),
+                        SizedBox(height: AppTheme.spacing.sm),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Obx(() {
+                            return Wrap(
+                              spacing: AppTheme.spacing.sm,
+                              runSpacing: AppTheme.spacing.sm,
+                              children: controller.allTags.map((tag) {
+                                final selected =
+                                    controller.selectedTags.contains(tag);
+                                return _buildCapsuleOption(
+                                  theme: theme,
+                                  label: tag,
+                                  selected: selected,
+                                  onTap: () => controller.toggleTag(tag),
+                                );
+                              }).toList(),
+                            );
+                          }),
+                        ),
+                      ],
+                      SizedBox(height: AppTheme.spacing.sm),
+                    ],
                   ),
                 ),
               ),
-              SizedBox(height: AppTheme.spacing.sm),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Wrap(
-                  spacing: AppTheme.spacing.sm,
-                  runSpacing: AppTheme.spacing.sm,
-                  children: TimeFilter.values
-                      .where((f) => f != TimeFilter.none)
-                      .map((f) => _buildCapsuleOption(
-                            theme: theme,
-                            label: f.label,
-                            selected: controller.timeFilter == f,
-                            onTap: () => controller.setTimeFilter(f),
-                          ))
-                      .toList(),
-                ),
-              ),
-
-
-              if (controller.allTags.isNotEmpty) ...[
-                SizedBox(height: AppTheme.spacing.md),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Text(
-                    '标签',
-                    style: theme.typography.xs.copyWith(
-                      color: theme.colors.mutedForeground,
-                    ),
-                  ),
-                ),
-                SizedBox(height: AppTheme.spacing.sm),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  child: Obx(() {
-                    return Wrap(
-                      spacing: AppTheme.spacing.sm,
-                      runSpacing: AppTheme.spacing.sm,
-                      children: controller.allTags.map((tag) {
-                        final selected =
-                            controller.selectedTags.contains(tag);
-                        return _buildCapsuleOption(
-                          theme: theme,
-                          label: tag,
-                          selected: selected,
-                          onTap: () => controller.toggleTag(tag),
-                        );
-                      }).toList(),
-                    );
-                  }),
-                ),
-              ],
-
-              SizedBox(height: AppTheme.spacing.sm),
               const FDivider(),
             ],
           );
@@ -358,11 +483,16 @@ class SearchPage extends StatelessWidget {
                 : theme.colors.border.withValues(alpha: 0.35),
           ),
         ),
-        child: Text(
-          label,
-          style: theme.typography.xs.copyWith(
-            color: selected ? theme.colors.primary : theme.colors.foreground,
-            fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 200),
+          child: Text(
+            label,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.typography.xs.copyWith(
+              color: selected ? theme.colors.primary : theme.colors.foreground,
+              fontWeight: selected ? FontWeight.w600 : FontWeight.w400,
+            ),
           ),
         ),
       ),
@@ -376,9 +506,10 @@ class SearchPage extends StatelessWidget {
   ) {
     final note = result.note;
     final theme = context.theme;
-    final preview = note.content.length > 100
-        ? '${note.content.substring(0, 100)}...'
-        : note.content;
+    final preview = TextUtils.buildSafePreview(
+      note.content,
+      AppTheme.constants.summaryMaxChars,
+    );
 
     return GestureDetector(
       onTap: () async {
@@ -412,7 +543,8 @@ class SearchPage extends StatelessWidget {
                     ),
                   ),
                 ),
-                if (controller.searchMode == SearchMode.semantic) ...[
+                if (controller.searchMode == SearchMode.semantic &&
+                    result.similarity > 0) ...[
                   SizedBox(width: AppTheme.spacing.sm),
                   Container(
                     padding: const EdgeInsets.symmetric(

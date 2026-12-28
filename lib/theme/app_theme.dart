@@ -80,8 +80,8 @@ class AppConstants {
 class AppFrost {
   const AppFrost();
 
-  /// BackdropFilter 背景模糊半径。
-  double get blurSigma => 10.0;
+  /// BackdropFilter 背景模糊半径（适度降低以减少高频滚动时的 GPU 离屏模糊开销）。
+  double get blurSigma => 6.0;
 
   /// 浮动导航条半透明背景 alpha（较透明）。
   double get barAlpha => 0.55;

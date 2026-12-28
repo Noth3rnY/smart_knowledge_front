@@ -1,20 +1,24 @@
+import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get/get.dart';
-import 'package:drift/native.dart';
 
 import 'package:smart_knowledge_base/app.dart';
 import 'package:smart_knowledge_base/core/database/app_database.dart';
+import 'package:smart_knowledge_base/core/embedding/embedding_service.dart';
+import 'package:smart_knowledge_base/core/embedding/unavailable_embedding_service.dart';
 
 void main() {
+  late AppDatabase db;
+
   setUp(() {
-    // 使用内存数据库进行测试，避免文件系统依赖
-    Get.put<AppDatabase>(
-      AppDatabase.forTesting(NativeDatabase.memory()),
-      permanent: true,
-    );
+    Get.testMode = true;
+    db = AppDatabase.forTesting(NativeDatabase.memory());
+    Get.put<AppDatabase>(db, permanent: true);
+    Get.put<EmbeddingService>(UnavailableEmbeddingService(), permanent: true);
   });
 
-  tearDown(() {
+  tearDown(() async {
+    await db.close();
     Get.reset();
   });
 
@@ -24,9 +28,9 @@ void main() {
     await tester.pumpWidget(const App());
     await tester.pumpAndSettle();
 
-    // 验证首页显示应用标题
-    expect(find.text('SmartKnowledgeBase'), findsOneWidget);
-    // 验证空状态提示存在
-    expect(find.text('还没有笔记，点击右上角 + 创建'), findsOneWidget);
+    // 验证首页显示标题与空状态引导
+    expect(find.text('笔记'), findsOneWidget);
+    expect(find.text('还没有笔记'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

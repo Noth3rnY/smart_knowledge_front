@@ -2,20 +2,30 @@ import 'dart:async';
 
 import 'package:flutter_gemma/flutter_gemma.dart';
 
+import '../../shared/utils/text_utils.dart';
 import 'embedding_service.dart';
 import 'embedding_constants.dart';
 
 /// 设备端 LiteRT 嵌入服务——使用 flutter_gemma + flutter_gemma_embeddings
 /// 在本地运行 Gecko/EmbeddingGemma 模型进行文本向量化。
 ///
-/// 前置条件：必须在 [initialize] 前调用过
-/// `FlutterGemma.initialize(embeddingBackends: [LiteRtEmbeddingBackend()])`
-/// 并通过 `FlutterGemma.installEmbedder()` 安装模型。
-///
-/// [isAvailable] 为 `true` 当且仅当有活跃的嵌入模型且初始化成功。
+/// 通过异步链式互斥锁串行化原生推理与销毁，防止 C++ Interpreter 并发冲突。
 class LiteRtEmbeddingService implements EmbeddingService {
   EmbeddingModel? _model;
   bool _initialized = false;
+  Future<void> _opChain = Future<void>.value();
+
+  Future<T> _synchronized<T>(Future<T> Function() action) {
+    final completer = Completer<T>();
+    _opChain = _opChain.whenComplete(() async {
+      try {
+        completer.complete(await action());
+      } catch (e, st) {
+        completer.completeError(e, st);
+      }
+    });
+    return completer.future;
+  }
 
   @override
   bool get isAvailable => _model != null;
@@ -27,64 +37,78 @@ class LiteRtEmbeddingService implements EmbeddingService {
   String get backendName => EmbeddingConstants.backendLiteRt;
 
   @override
-  Future<void> initialize() async {
-    _initialized = true;
+  Future<void> initialize() {
+    return _synchronized(() async {
+      _initialized = true;
 
-    if (!FlutterGemma.hasActiveEmbedder()) {
-      // 模型尚未安装——标记为不可用但不算初始化失败。
-      // 上层应引导用户下载模型后再调用 reinitialize()。
+      if (!FlutterGemma.hasActiveEmbedder()) {
+        _model = null;
+        return;
+      }
+
+      try {
+        _model = await FlutterGemma.getActiveEmbedder();
+      } catch (e) {
+        _model = null;
+        rethrow;
+      }
+    });
+  }
+
+  /// 在模型下载成功后重新初始化，先安全释放旧模型实例再获取新模型。
+  Future<void> reinitialize() {
+    return _synchronized(() async {
+      final prev = _model;
       _model = null;
-      return;
-    }
-
-    try {
+      if (prev != null) {
+        try {
+          await prev.close();
+        } catch (_) {}
+      }
+      if (!FlutterGemma.hasActiveEmbedder()) {
+        _initialized = false;
+        throw StateError('No active embedding model after download.');
+      }
       _model = await FlutterGemma.getActiveEmbedder();
-    } catch (e) {
-      _model = null;
-      rethrow;
-    }
-  }
-
-  /// 在模型下载成功后重新初始化，尝试获取已安装的嵌入模型。
-  Future<void> reinitialize() async {
-    if (!FlutterGemma.hasActiveEmbedder()) {
-      _model = null;
-      throw StateError('No active embedding model after download.');
-    }
-    _model = await FlutterGemma.getActiveEmbedder();
-    _initialized = true;
+      _initialized = true;
+    });
   }
 
   @override
-  Future<List<double>> embed(String text) async {
-    if (_model == null) {
-      throw StateError(
-        'LiteRtEmbeddingService is not available. '
-        'Install an embedding model first.',
+  Future<List<double>> embed(String text) {
+    return _synchronized(() async {
+      final model = _model;
+      if (model == null) {
+        throw StateError(
+          'LiteRtEmbeddingService is not available. '
+          'Install an embedding model first.',
+        );
+      }
+
+      // 安全截断过长文本（保护 UTF-16 代理对，避免超出模型上下文窗口）
+      final truncated =
+          TextUtils.safeTruncateUtf16(text, EmbeddingConstants.maxEmbeddingChars);
+
+      if (truncated.trim().isEmpty) {
+        throw ArgumentError('Cannot embed empty text.');
+      }
+
+      return model.generateEmbedding(
+        truncated,
+        taskType: TaskType.retrievalDocument,
       );
-    }
-
-    // 截断过长的文本，避免超出模型上下文窗口
-    final truncated = text.length > EmbeddingConstants.maxEmbeddingChars
-        ? text.substring(0, EmbeddingConstants.maxEmbeddingChars)
-        : text;
-
-    if (truncated.trim().isEmpty) {
-      throw ArgumentError('Cannot embed empty text.');
-    }
-
-    return _model!.generateEmbedding(
-      truncated,
-      taskType: TaskType.retrievalDocument, // 文档索引模式
-    );
+    });
   }
 
   @override
-  Future<void> dispose() async {
-    if (_model != null) {
-      await _model!.close();
+  Future<void> dispose() {
+    return _synchronized(() async {
+      final model = _model;
       _model = null;
       _initialized = false;
-    }
+      if (model != null) {
+        await model.close();
+      }
+    });
   }
 }

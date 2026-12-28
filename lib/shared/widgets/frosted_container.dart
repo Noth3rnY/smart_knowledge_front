@@ -70,23 +70,29 @@ class FrostedContainer extends StatelessWidget {
             ? BorderRadius.circular(AppTheme.radius.full)
             : borderRadius;
 
-    return ClipRRect(
-      borderRadius: effectiveRadius ?? BorderRadius.zero,
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-        child: Container(
-          width: width,
-          height: height,
-          alignment: alignment,
-          padding: padding,
-          decoration: BoxDecoration(
-            shape: shape,
-            borderRadius: shape == BoxShape.circle ? null : effectiveRadius,
-            color: backgroundColor,
-            border: border,
-          ),
-          child: child,
-        ),
+    final content = Container(
+      width: width,
+      height: height,
+      alignment: alignment,
+      padding: padding,
+      decoration: BoxDecoration(
+        shape: shape,
+        borderRadius: shape == BoxShape.circle ? null : effectiveRadius,
+        color: backgroundColor,
+        border: border,
+      ),
+      child: child,
+    );
+
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: effectiveRadius ?? BorderRadius.zero,
+        child: blurSigma > 0
+            ? BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
+                child: content,
+              )
+            : content,
       ),
     );
   }
